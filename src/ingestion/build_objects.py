@@ -1,36 +1,35 @@
 """
-<<<<<<< HEAD
 build_objects.py
 -----------------
-Walks the NASA Turbofan Jet Engine (CMaps) dataset:
-- Primary input path: /Users/shifashameer/Downloads/CMaps
-- Handles file structure: train_FD001-4.txt, test_FD001-4.txt, RUL_FD001-4.txt
-- Safely ignores readme.txt, Damage Propagation Modeling.pdf, etc.
-- Parses space-separated text, assigns column names, supplies missing RUL index
-- Partitions engine telemetry runs and master dataset files into cloud data objects
+Walks and chunks datasets:
+- NASA Turbofan Jet Engine (CMaps) dataset:
+  * Primary input path: /Users/shifashameer/Downloads/CMaps
+  * Subsets: train_FD001-4.txt, test_FD001-4.txt, RUL_FD001-4.txt
+  * Safely ignores readme.txt, Damage Propagation Modeling.pdf, etc.
+  * Parses space-separated text, assigns column names, supplies missing RUL index
+  * Partitions engine telemetry runs into cloud data objects
+- Generic / legacy dataset walking with memory optimization
 - Chunks every object with content-defined chunking (Gear / FastCDC)
 - Saves intermediate parquet: data/processed/chunked_objects.parquet
-=======
-Walks raw dataset folders, chunks every file, and records:
-- file path, source version, size, chunk hash list
-Saves memory-optimized shards or compressed parquet file:
-data/processed/chunked_objects.parquet (or data/processed/shards/)
->>>>>>> 804f91863ad72e711450ea597561d1d202cc30dd
 """
 
 import os
 import sys
-<<<<<<< HEAD
+import gc
+import argparse
 from pathlib import Path
 import pandas as pd
 import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 
-# Ensure project root is in python path
+# Add project root to path
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
 from src.ingestion.chunking import chunk_file
+from src.utils.memory_opt import optimize_dtypes, MemoryTracker
 from src.ingestion.cmaps_loader import (
     DEFAULT_CMAPS_DIR,
     resolve_cmaps_dir,
@@ -42,23 +41,10 @@ from src.ingestion.cmaps_loader import (
     DATA_FILE_PATTERN,
 )
 
-MAX_ENGINES_PER_FILE = 100  # Cap per file for responsive, balanced multi-version chunking
-=======
-import gc
-import argparse
-import pandas as pd
-import pyarrow as pa
-import pyarrow.parquet as pq
-
-# Add project root to path
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
-from src.ingestion.chunking import chunk_file
-from src.utils.memory_opt import optimize_dtypes, MemoryTracker
-
-# Process source code and trace data extensions
 VALID_EXTENSIONS = {".c", ".h", ".cpp", ".hpp", ".py", ".md", ".txt", ".cc", ".csv"}
 RAW_DATA_DIR = os.path.join("data", "raw")
->>>>>>> 804f91863ad72e711450ea597561d1d202cc30dd
+MAX_ENGINES_PER_FILE = 100
+MAX_FILES_PER_VERSION = 250
 
 
 def get_dataset_versions(cmaps_dir: str = None) -> dict:
@@ -70,7 +56,6 @@ def get_dataset_versions(cmaps_dir: str = None) -> dict:
     versions = {}
 
     if os.path.isdir(resolved_dir):
-        # Scan for CMaps subsets FD001, FD002, FD003, FD004
         for entry in sorted(os.listdir(resolved_dir)):
             full_path = os.path.join(resolved_dir, entry)
             if not os.path.isfile(full_path):
@@ -121,24 +106,9 @@ def partition_cmaps_objects(
     entries = sorted(os.listdir(cmaps_dir))
     ignored_count = 0
 
-<<<<<<< HEAD
     for entry in entries:
         full_path = os.path.join(cmaps_dir, entry)
         if not os.path.isfile(full_path):
-=======
-def walk_and_chunk(dataset_versions=None, max_files=MAX_FILES_PER_VERSION):
-    """
-    Ingests and chunks files for production dataset discovery (used by main.py).
-    Memory-optimized with downcasting.
-    """
-    if dataset_versions is None:
-        dataset_versions = get_dataset_versions()
-
-    rows = []
-    for version_name, root_dir in dataset_versions.items():
-        if not os.path.isdir(root_dir):
-            print(f"WARNING: {root_dir} not found, skipping.", flush=True)
->>>>>>> 804f91863ad72e711450ea597561d1d202cc30dd
             continue
 
         if is_ignored_cmaps_file(entry):
@@ -149,8 +119,8 @@ def walk_and_chunk(dataset_versions=None, max_files=MAX_FILES_PER_VERSION):
         if not match:
             continue
 
-        kind = match.group(1).lower()  # train, test, rul
-        subset = match.group(2).upper()  # FD001, etc.
+        kind = match.group(1).lower()
+        subset = match.group(2).upper()
         file_size = os.path.getsize(full_path)
         if file_size == 0:
             continue
@@ -177,7 +147,6 @@ def walk_and_chunk(dataset_versions=None, max_files=MAX_FILES_PER_VERSION):
                     part_fname = f"{subset}_{kind}_unit_{unit_id:03d}.txt"
                     part_path = os.path.join(output_partitions_dir, part_fname)
 
-                    # Save formatted space-separated engine telemetry object
                     unit_df.to_csv(part_path, sep=" ", index=False, header=False)
                     part_size = os.path.getsize(part_path)
                     part_hashes = chunk_file(part_path)
@@ -215,59 +184,62 @@ def walk_and_chunk(dataset_versions=None, max_files=MAX_FILES_PER_VERSION):
     return all_objects
 
 
-def walk_and_chunk(discovered_versions: dict = None, cmaps_dir: str = None) -> pd.DataFrame:
+def walk_and_chunk(dataset_versions=None, max_files=MAX_FILES_PER_VERSION, cmaps_dir: str = None) -> pd.DataFrame:
     """
-    Main ingestion & FastCDC chunking function.
-    Reads CMaps data from resolved path (default /Users/shifashameer/Downloads/CMaps),
-    handles parsing & missing indices, chunks telemetry, and exports chunked_objects.parquet.
+    Ingests and chunks files for production dataset discovery (used by main.py).
+    Memory-optimized with downcasting.
     """
     resolved_dir = resolve_cmaps_dir(cmaps_dir)
-    print(f"Ingesting CMaps dataset from: {resolved_dir}", flush=True)
+    print(f"Ingesting dataset from: {resolved_dir}", flush=True)
 
     rows = []
-
     if os.path.isdir(resolved_dir):
-        # CMaps dataset ingestion
         rows = partition_cmaps_objects(resolved_dir)
 
-    # Fallback to general walk if no CMaps rows found
-    if not rows and discovered_versions:
-        for vname, vval in discovered_versions.items():
-            root_dir = vval if isinstance(vval, str) else vval.get("train", "")
+    if not rows and dataset_versions is not None:
+        for version_name, root_dir in dataset_versions.items():
             if not os.path.isdir(root_dir):
+                print(f"WARNING: {root_dir} not found, skipping.", flush=True)
                 continue
+
+            count = 0
             for dirpath, _, filenames in os.walk(root_dir):
                 for fname in filenames:
+                    if count >= max_files:
+                        break
                     if is_ignored_cmaps_file(fname):
                         continue
-                    full_p = os.path.join(dirpath, fname)
+                    ext = os.path.splitext(fname)[1].lower()
+                    if ext not in VALID_EXTENSIONS:
+                        continue
+
+                    full_path = os.path.join(dirpath, fname)
                     try:
-                        sz = os.path.getsize(full_p)
-                        if sz == 0:
+                        size = os.path.getsize(full_path)
+                        if size == 0:
                             continue
-                        hashes = chunk_file(full_p)
-                        rows.append({
-                            "object_id": f"{vname}::{os.path.relpath(full_p, root_dir)}",
-                            "version": vname,
-                            "relative_path": os.path.relpath(full_p, root_dir),
-                            "full_path": full_p,
-                            "object_size": sz,
-                            "chunk_hashes": hashes,
-                            "num_chunks": len(hashes),
-                        })
+                        chunk_hashes = chunk_file(full_path)
                     except Exception:
                         continue
+
+                    rows.append({
+                        "object_id": f"{version_name}::{os.path.relpath(full_path, root_dir)}",
+                        "version": version_name,
+                        "relative_path": os.path.relpath(full_path, root_dir),
+                        "full_path": full_path,
+                        "object_size": size,
+                        "chunk_hashes": chunk_hashes,
+                        "num_chunks": len(chunk_hashes),
+                    })
+                    count += 1
+                if count >= max_files:
+                    break
 
     df = optimize_dtypes(pd.DataFrame(rows))
     out_path = os.path.join("data", "processed", "chunked_objects.parquet")
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
-<<<<<<< HEAD
-    df.to_parquet(out_path)
-    print(f"Saved {len(df)} objects across {df['version'].nunique() if len(df) else 0} versions to {out_path}", flush=True)
-=======
     df.to_parquet(out_path, compression="snappy", index=False)
-    print(f"Saved {len(df)} objects to {out_path}", flush=True)
->>>>>>> 804f91863ad72e711450ea597561d1d202cc30dd
+    print(f"Saved {len(df)} objects across {df['version'].nunique() if len(df) else 0} versions to {out_path}", flush=True)
     return df
 
 
@@ -313,7 +285,7 @@ def walk_and_chunk_stream(
                     full_path = os.path.join(dirpath, fname)
                     try:
                         size = os.path.getsize(full_path)
-                        if size == 0 or size > 50_000_000:  # skip empty or huge outlier files (>50MB)
+                        if size == 0 or size > 50_000_000:
                             continue
                         chunk_hashes = chunk_file(full_path)
                     except Exception:
@@ -331,7 +303,6 @@ def walk_and_chunk_stream(
                     count += 1
                     total_processed += 1
 
-                    # Flush batch when limit reached
                     if len(batch_rows) >= batch_size:
                         batch_df = optimize_dtypes(pd.DataFrame(batch_rows))
                         table = pa.Table.from_pandas(batch_df, preserve_index=False)
@@ -353,7 +324,6 @@ def walk_and_chunk_stream(
 
             print(f"Processed {count} files from {version_name}")
 
-        # Flush trailing batch
         if batch_rows:
             batch_df = optimize_dtypes(pd.DataFrame(batch_rows))
             table = pa.Table.from_pandas(batch_df, preserve_index=False)
@@ -392,9 +362,8 @@ def main():
 
 
 if __name__ == "__main__":
-<<<<<<< HEAD
-    discovered = get_dataset_versions()
-    df = walk_and_chunk(discovered)
-=======
-    main()
->>>>>>> 804f91863ad72e711450ea597561d1d202cc30dd
+    if len(sys.argv) > 1:
+        main()
+    else:
+        discovered = get_dataset_versions()
+        df = walk_and_chunk(discovered)

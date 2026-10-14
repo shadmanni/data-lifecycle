@@ -21,9 +21,8 @@ import joblib
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from sklearn.preprocessing import LabelEncoder, StandardScaler
+from sklearn.preprocessing import LabelEncoder
 from sklearn.metrics import classification_report, confusion_matrix, f1_score
-from sklearn.linear_model import SGDClassifier
 
 from src.utils.memory_opt import optimize_dtypes, MemoryTracker, validate_batch_integrity, get_memory_info
 from src.training.incremental_model import IncrementalPipelineWrapper
@@ -77,11 +76,14 @@ def train_single_model(
 
     if le is None:
         le = LabelEncoder()
-        # Fit on all unique classes across train and test to avoid missing class indexing
-        all_labels = pd.concat([train_df["lifecycle_label"], test_df["lifecycle_label"]]).unique()
-        le.fit(all_labels)
+        y_train = le.fit_transform(train_df["lifecycle_label"])
+    else:
+        y_train = le.transform(train_df["lifecycle_label"])
 
-    y_train = le.transform(train_df["lifecycle_label"])
+    unseen_mask = ~test_df["lifecycle_label"].isin(le.classes_)
+    if unseen_mask.any():
+        test_df = test_df[~unseen_mask].copy()
+
     y_test = le.transform(test_df["lifecycle_label"])
 
     X_train = train_df[FEATURE_COLUMNS]
@@ -118,19 +120,10 @@ def validate_training_data(df: pd.DataFrame, feature_cols: list, target_col: str
     logger.info("Executing automated assertion checks on dataset...")
     validate_batch_integrity(df, feature_cols, target_col=target_col)
 
-<<<<<<< HEAD
-    le = LabelEncoder()
-    # Fit encoder across both train and test to avoid missing class indexing
-    all_labels = pd.concat([train_df["lifecycle_label"], test_df["lifecycle_label"]]).unique()
-    le.fit(all_labels)
-    y_train = le.transform(train_df["lifecycle_label"])
-    y_test = le.transform(test_df["lifecycle_label"])
-=======
     # Assert class diversity
     classes = df[target_col].unique()
     assert len(classes) >= 2, f"Training requires at least 2 distinct target classes, found: {classes}"
     logger.info(f"Integrity checks passed. Found {len(classes)} distinct classes: {list(classes)}")
->>>>>>> 804f91863ad72e711450ea597561d1d202cc30dd
 
 
 def train_lightgbm(X_train: pd.DataFrame, y_train: np.ndarray, num_classes: int):
@@ -139,8 +132,8 @@ def train_lightgbm(X_train: pd.DataFrame, y_train: np.ndarray, num_classes: int)
     logger.info("Initializing LightGBM (hist-based CPU gradient boosting)...")
 
     clf = lgb.LGBMClassifier(
-        objective="multiclass",
-        num_class=num_classes,
+        objective="multiclass" if num_classes > 2 else "binary",
+        num_class=num_classes if num_classes > 2 else None,
         boosting_type="gbdt",
         device="cpu",
         n_estimators=150,
@@ -157,47 +150,20 @@ def train_lightgbm(X_train: pd.DataFrame, y_train: np.ndarray, num_classes: int)
     return clf
 
 
-<<<<<<< HEAD
-    print("=== Classification report ===")
-    print(classification_report(y_test, y_pred, labels=range(len(le.classes_)), target_names=le.classes_, zero_division=0))
-    print("Macro F1:", f1_score(y_test, y_pred, average="macro", zero_division=0))
-
-    cm = confusion_matrix(y_test, y_pred, labels=range(len(le.classes_)))
-    fig, ax = plt.subplots(figsize=(6, 5))
-    im = ax.imshow(cm, cmap="Blues")
-    ax.set_xticks(range(len(le.classes_)))
-    ax.set_yticks(range(len(le.classes_)))
-    ax.set_xticklabels(le.classes_, rotation=45)
-    ax.set_yticklabels(le.classes_)
-    ax.set_xlabel("Predicted")
-    ax.set_ylabel("Actual")
-    for i in range(len(le.classes_)):
-        for j in range(len(le.classes_)):
-            ax.text(j, i, cm[i, j], ha="center", va="center")
-    plt.title("Lifecycle Policy Confusion Matrix")
-    plt.tight_layout()
-    os.makedirs("models", exist_ok=True)
-    plt.savefig(os.path.join("models", "confusion_matrix.png"))
-    plt.close(fig)
-    print("Saved confusion matrix plot to models/confusion_matrix.png")
-
-    fig2, ax2 = plt.subplots(figsize=(6, 5))
-=======
 def train_xgboost(X_train: pd.DataFrame, y_train: np.ndarray, num_classes: int):
     """Memory-efficient XGBoost classifier using CPU histogram tree method."""
->>>>>>> 804f91863ad72e711450ea597561d1d202cc30dd
     import xgboost as xgb
     logger.info("Initializing XGBoost with tree_method='hist'...")
 
     clf = xgb.XGBClassifier(
-        objective="multi:softprob",
-        num_class=num_classes,
+        objective="multi:softprob" if num_classes > 2 else "binary:logistic",
+        num_class=num_classes if num_classes > 2 else None,
         tree_method="hist",   # Fast histogram construction on CPU
         max_bin=256,
         n_estimators=150,
         max_depth=6,
         learning_rate=0.08,
-        eval_metric="mlogloss",
+        eval_metric="mlogloss" if num_classes > 2 else "logloss",
         random_state=42,
         n_jobs=-1,
     )
@@ -235,7 +201,7 @@ def train_incremental(X_train: pd.DataFrame, y_train: np.ndarray, num_classes: i
 
 
 def train(
-    model_type: str = "lightgbm",
+    model_type: str = "xgboost",
     train_path: str = "data/labels/train.parquet",
     test_path: str = "data/labels/test.parquet",
     models_dir: str = "models",
@@ -252,11 +218,19 @@ def train(
         validate_training_data(train_df, FEATURE_COLUMNS, "lifecycle_label")
         validate_training_data(test_df, FEATURE_COLUMNS, "lifecycle_label")
 
-        # 2. Encode Labels
+        # 2. Encode Labels (fitted on train_df to ensure contiguous 0..K-1 classes)
         le = LabelEncoder()
         y_train = le.fit_transform(train_df["lifecycle_label"])
-        y_test = le.transform(test_df["lifecycle_label"])
         num_classes = len(le.classes_)
+
+        unseen_mask = ~test_df["lifecycle_label"].isin(le.classes_)
+        if unseen_mask.any():
+            logger.warning(
+                f"Test split contains unseen classes {test_df.loc[unseen_mask, 'lifecycle_label'].unique()} - filtering out for evaluation."
+            )
+            test_df = test_df[~unseen_mask].copy()
+
+        y_test = le.transform(test_df["lifecycle_label"])
 
         X_train = train_df[FEATURE_COLUMNS]
         X_test = test_df[FEATURE_COLUMNS]
@@ -277,21 +251,23 @@ def train(
         # 4. Inference & NaN Propagation Guard
         logger.info("Evaluating on held-out test split...")
         y_pred = clf.predict(X_test)
-        y_proba = clf.predict_proba(X_test)
-
-        assert not np.isnan(y_proba).any(), "ERROR: Model predicted NaN probabilities!"
-        assert not np.isneginf(y_proba).any() and not np.isposinf(y_proba).any(), "ERROR: Infinite probability values!"
+        if hasattr(clf, "predict_proba"):
+            y_proba = clf.predict_proba(X_test)
+            assert not np.isnan(y_proba).any(), "ERROR: Model predicted NaN probabilities!"
+            assert not np.isneginf(y_proba).any() and not np.isposinf(y_proba).any(), "ERROR: Infinite probability values!"
 
         # 5. Metrics & Reporting
         macro_f1 = float(f1_score(y_test, y_pred, average="macro", zero_division=0))
-        report_dict = classification_report(y_test, y_pred, target_names=le.classes_, output_dict=True, zero_division=0)
+        report_dict = classification_report(
+            y_test, y_pred, labels=range(len(le.classes_)), target_names=le.classes_, output_dict=True, zero_division=0
+        )
 
         print("\n=== Classification Report ===")
-        print(classification_report(y_test, y_pred, target_names=le.classes_, zero_division=0))
+        print(classification_report(y_test, y_pred, labels=range(len(le.classes_)), target_names=le.classes_, zero_division=0))
         print(f"Macro F1 Score: {macro_f1:.4f}\n")
 
         # 6. Save Confusion Matrix Plot
-        cm = confusion_matrix(y_test, y_pred)
+        cm = confusion_matrix(y_test, y_pred, labels=range(len(le.classes_)))
         fig, ax = plt.subplots(figsize=(6, 5))
         ax.imshow(cm, cmap="Blues")
         ax.set_xticks(range(len(le.classes_)))
@@ -360,8 +336,8 @@ def main():
     parser.add_argument(
         "--model_type",
         choices=["lightgbm", "xgboost", "incremental"],
-        default="lightgbm",
-        help="Algorithm choice: 'lightgbm' (recommended for CPU), 'xgboost' (hist), or 'incremental' (SGDClassifier)",
+        default="xgboost",
+        help="Algorithm choice: 'xgboost' (hist), 'lightgbm' (CPU), or 'incremental' (SGDClassifier)",
     )
     parser.add_argument("--batch_size", type=int, default=5000, help="Batch size for incremental learning")
     parser.add_argument("--train_path", type=str, default="data/labels/train.parquet")

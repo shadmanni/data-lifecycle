@@ -1,11 +1,8 @@
 """
 Splits data by dataset VERSION (older versions = train, newest version = test).
 This avoids the data leakage that a random split would cause.
-<<<<<<< HEAD
 Supports CMaps subsets (FD001, FD002, FD003 = train; FD004 = test) as well as legacy datasets.
-=======
 Memory-optimized with downcasting.
->>>>>>> 804f91863ad72e711450ea597561d1d202cc30dd
 """
 import os
 import sys
@@ -73,16 +70,4 @@ def run_split(
 
 
 if __name__ == "__main__":
-<<<<<<< HEAD
-    in_path = os.path.join("data", "labels", "objects_dataset.parquet")
-    df = pd.read_parquet(in_path)
-    train_df, test_df = time_based_split(df)
-    print(f"Train: {len(train_df)} rows | Test: {len(test_df)} rows")
-
-    out_dir = os.path.join("data", "labels")
-    os.makedirs(out_dir, exist_ok=True)
-    train_df.to_parquet(os.path.join(out_dir, "train.parquet"))
-    test_df.to_parquet(os.path.join(out_dir, "test.parquet"))
-=======
     run_split()
->>>>>>> 804f91863ad72e711450ea597561d1d202cc30dd
