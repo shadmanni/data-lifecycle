@@ -23,7 +23,7 @@ STORAGE_COST_PER_GB_MONTH = {
 }
 
 
-def estimate_cost(filepath: str, max_bytes: int = 1_000_000, fallback_size: int = 100000):
+def estimate_cost(filepath: str, max_bytes: int = 1_000_000, fallback_size: int = 100000, strict: bool = False):
     if filepath and os.path.exists(filepath):
         try:
             with open(filepath, "rb") as f:
@@ -40,7 +40,11 @@ def estimate_cost(filepath: str, max_bytes: int = 1_000_000, fallback_size: int 
                 "compressed_size_bytes": compressed_size,
             }
         except Exception:
-            pass
+            if strict:
+                raise
+
+    if strict:
+        raise FileNotFoundError(f"Cannot measure compression for local object: {filepath}")
 
     # Fallback simulation for synthetic shards without local raw files
     ratio = float(np.random.uniform(1.8, 3.5))
@@ -56,6 +60,7 @@ def estimate_cost(filepath: str, max_bytes: int = 1_000_000, fallback_size: int 
 def process_costs(
     in_path: str = "data/processed/objects_with_deps.parquet",
     out_path: str = "data/processed/objects_with_cost.parquet",
+    strict: bool = False,
 ):
     with MemoryTracker("Cost and Compression Estimation"):
         df = pd.read_parquet(in_path)
@@ -68,7 +73,7 @@ def process_costs(
             for _, row in df.iterrows():
                 fpath = row.get("full_path", "")
                 fsize = int(row.get("object_size", 100000))
-                res = estimate_cost(fpath, fallback_size=fsize)
+                res = estimate_cost(fpath, fallback_size=fsize, strict=strict)
                 compression_ratios.append(res["compression_ratio"])
                 compute_times.append(res["compute_time_sec"])
                 compressed_sizes.append(res["compressed_size_bytes"])

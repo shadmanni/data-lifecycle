@@ -5,6 +5,7 @@ Memory-optimized with downcasting to 32-bit/16-bit integers and tracking.
 """
 import os
 import sys
+import glob
 import numpy as np
 import pandas as pd
 
@@ -15,19 +16,25 @@ from src.utils.memory_opt import optimize_dtypes, MemoryTracker
 AZURE_DIR = os.path.join("data", "raw", "azure_functions_2019")
 
 
-def load_azure_invocation_distribution(azure_dir=AZURE_DIR, sample_size=5000):
+def load_azure_invocation_distribution(azure_dir=AZURE_DIR, sample_size=5000, require_azure=False):
     """Load empirical invocation counts from Azure Functions 2019 trace."""
-    duration_file = os.path.join(azure_dir, "function_durations_percentiles.anon.d01.csv")
-    if os.path.isfile(duration_file):
+    duration_files = sorted(glob.glob(os.path.join(azure_dir, "function_durations_percentiles.anon.*.csv")))
+    counts_by_file = []
+    for duration_file in duration_files:
         try:
-            # Read 'Count' column which represents daily function invocations
             df_trace = pd.read_csv(duration_file, usecols=["Count"], nrows=sample_size)
             counts = df_trace["Count"].dropna().astype(int).values
             counts = counts[counts > 0]
             if len(counts) > 0:
-                return counts
+                counts_by_file.append(counts)
         except Exception as e:
+            if require_azure:
+                raise RuntimeError(f"Could not parse Azure trace {duration_file}: {e}") from e
             print(f"Notice: Could not parse Azure trace ({e}), using Zipf fallback.")
+    if counts_by_file:
+        return np.concatenate(counts_by_file)
+    if require_azure:
+        raise FileNotFoundError(f"No usable Azure invocation counts found in {azure_dir}")
     return None
 
 
@@ -36,12 +43,14 @@ def overlay_access_patterns(
     seed: int = 42,
     zipf_param: float = 1.2,
     days_window: int = 180,
+    azure_dir: str = AZURE_DIR,
+    require_azure: bool = False,
 ) -> pd.DataFrame:
     with MemoryTracker("Overlay Access Patterns"):
         rng = np.random.default_rng(seed)
         n = len(df)
 
-        azure_counts = load_azure_invocation_distribution()
+        azure_counts = load_azure_invocation_distribution(azure_dir, require_azure=require_azure)
         if azure_counts is not None and len(azure_counts) > 0:
             sampled_daily = rng.choice(azure_counts, size=n, replace=True)
             access_counts_90d = np.clip((sampled_daily * rng.uniform(0.1, 1.5, size=n)).astype(np.int64), 0, 50000).astype(np.uint32)

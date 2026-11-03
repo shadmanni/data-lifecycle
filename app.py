@@ -44,7 +44,8 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-MODEL_DIR = "models"
+MODEL_DIR = os.environ.get("DLM_MODEL_DIR", "models")
+DATA_DIR = os.environ.get("DLM_DATA_DIR", os.path.join("data", "labels"))
 DEFAULT_MODEL_PATH = os.path.join(MODEL_DIR, "lifecycle_policy_model.pkl")
 DEFAULT_ENCODER_PATH = os.path.join(MODEL_DIR, "label_encoder.pkl")
 CM_PLOT_PATH = os.path.join(MODEL_DIR, "confusion_matrix.png")
@@ -61,8 +62,8 @@ ALL_MODEL_NAMES = list(MODEL_REGISTRY.keys())
 # -----------------------------------------------------------------------------
 def get_cached_dataset():
     """Load train and test parquet data with file-modification cache invalidation."""
-    train_path = os.path.join("data", "labels", "train.parquet")
-    test_path = os.path.join("data", "labels", "test.parquet")
+    train_path = os.path.join(DATA_DIR, "train.parquet")
+    test_path = os.path.join(DATA_DIR, "test.parquet")
     train_mtime = os.path.getmtime(train_path) if os.path.exists(train_path) else 0.0
     test_mtime = os.path.getmtime(test_path) if os.path.exists(test_path) else 0.0
     return _load_dataset_cached(train_mtime, test_mtime)

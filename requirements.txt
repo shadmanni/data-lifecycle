@@ -13,3 +13,4 @@ streamlit
 joblib
 pyarrow
 plotly
+fastcdc

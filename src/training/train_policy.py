@@ -38,8 +38,9 @@ logger = logging.getLogger("train_policy")
 
 def load_dataset() -> Tuple[pd.DataFrame, pd.DataFrame]:
     """Load pre-split train and test datasets."""
-    train_path = os.path.join("data", "labels", "train.parquet")
-    test_path = os.path.join("data", "labels", "test.parquet")
+    data_dir = os.environ.get("DLM_DATA_DIR", os.path.join("data", "labels"))
+    train_path = os.path.join(data_dir, "train.parquet")
+    test_path = os.path.join(data_dir, "test.parquet")
     if not os.path.exists(train_path) or not os.path.exists(test_path):
         raise FileNotFoundError(
             f"Parquet files not found in data/labels/. Please run main.py or run_pipeline.py first."
